@@ -10,10 +10,8 @@ import (
 	"path"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/langgenius/dify-sandbox/internal/core/runner"
 	"github.com/langgenius/dify-sandbox/internal/core/runner/types"
 	"github.com/langgenius/dify-sandbox/internal/static"
@@ -41,7 +39,7 @@ func (p *PythonRunner) Run(
 		return nil, fmt.Errorf("no available sandbox UID: %w", err)
 	}
 
-	bootstrapPath, err := p.InitializeEnvironment(preload, options, uid)
+	bootstrapPath, err := p.InitializeEnvironment()
 	if err != nil {
 		ReleaseUID(uid)
 		return nil, err
@@ -49,7 +47,13 @@ func (p *PythonRunner) Run(
 
 	codeReader, codeWriter, err := os.Pipe()
 	if err != nil {
-		os.Remove(bootstrapPath)
+		ReleaseUID(uid)
+		return nil, err
+	}
+	preloadReader, preloadWriter, err := os.Pipe()
+	if err != nil {
+		codeReader.Close()
+		codeWriter.Close()
 		ReleaseUID(uid)
 		return nil, err
 	}
@@ -59,7 +63,8 @@ func (p *PythonRunner) Run(
 	outputHandler.SetAfterExitHook(func() {
 		codeReader.Close()
 		codeWriter.Close()
-		os.Remove(bootstrapPath)
+		preloadReader.Close()
+		preloadWriter.Close()
 		ReleaseUID(uid)
 	})
 
@@ -68,6 +73,9 @@ func (p *PythonRunner) Run(
 		configuration.PythonPath,
 		bootstrapPath,
 		LIB_PATH,
+		strconv.Itoa(uid),
+		strconv.Itoa(static.SANDBOX_GROUP_ID),
+		boolString(options.EnableNetwork),
 	)
 	cmd.Env = []string{
 		// The sandbox child loads a Go c-shared library to install seccomp.
@@ -75,9 +83,12 @@ func (p *PythonRunner) Run(
 		// the seccomp filter is active; the prescript removes this before running
 		// user code.
 		"GODEBUG=decoratemappings=0,containermaxprocs=0,updatemaxprocs=0",
+		// Disable glibc rseq registration; under Docker/seccomp it can fail and
+		// abort Python before user code runs.
+		"GLIBC_TUNABLES=glibc.pthread.rseq=0",
 	}
 	cmd.Dir = LIB_PATH
-	cmd.ExtraFiles = []*os.File{codeReader}
+	cmd.ExtraFiles = []*os.File{codeReader, preloadReader}
 
 	if configuration.Proxy.Socks5 != "" {
 		cmd.Env = append(cmd.Env, fmt.Sprintf("HTTPS_PROXY=%s", configuration.Proxy.Socks5))
@@ -113,12 +124,17 @@ func (p *PythonRunner) Run(
 		_, _ = io.WriteString(codeWriter, code)
 		codeWriter.Close()
 	}()
+	go func() {
+		_, _ = io.WriteString(preloadWriter, preload)
+		preloadWriter.Close()
+	}()
 
 	err = outputHandler.CaptureOutput(ctx, cmd)
 	if err != nil {
 		codeReader.Close()
 		codeWriter.Close()
-		os.Remove(bootstrapPath)
+		preloadReader.Close()
+		preloadWriter.Close()
 		ReleaseUID(uid)
 		return nil, err
 	}
@@ -126,60 +142,22 @@ func (p *PythonRunner) Run(
 	return outputHandler.Result(), nil
 }
 
-func buildBootstrap(preload string, options *types.RunnerOptions, uid int) string {
-	script := strings.Replace(
-		string(sandbox_fs),
-		"{{uid}}", strconv.Itoa(uid), 1,
-	)
-
-	script = strings.Replace(
-		script,
-		"{{gid}}", strconv.Itoa(static.SANDBOX_GROUP_ID), 1,
-	)
-
-	if options.EnableNetwork {
-		script = strings.Replace(
-			script,
-			"{{enable_network}}", "1", 1,
-		)
-	} else {
-		script = strings.Replace(
-			script,
-			"{{enable_network}}", "0", 1,
-		)
+func boolString(value bool) string {
+	if value {
+		return "1"
 	}
-
-	return strings.Replace(
-		script,
-		"{{preload}}",
-		fmt.Sprintf("%s\n", preload),
-		1,
-	)
+	return "0"
 }
 
-func (p *PythonRunner) InitializeEnvironment(preload string, options *types.RunnerOptions, uid int) (string, error) {
+func (p *PythonRunner) InitializeEnvironment() (string, error) {
 	if !checkLibAvaliable() {
 		releaseLibBinary(false)
 	}
 
-	tempCodeName := strings.ReplaceAll(uuid.New().String(), "-", "_")
-	tempCodeName = strings.ReplaceAll(tempCodeName, "/", ".")
-
-	script := buildBootstrap(preload, options, uid)
-
-	bootstrapPath := fmt.Sprintf("%s/tmp/%s.py", LIB_PATH, tempCodeName)
+	bootstrapPath := path.Join(LIB_PATH, BOOTSTRAP_NAME)
 	err := os.MkdirAll(path.Dir(bootstrapPath), 0755)
 	if err != nil {
 		return "", err
 	}
-	err = os.WriteFile(bootstrapPath, []byte(script), 0600)
-	if err != nil {
-		return "", err
-	}
-	if err = syscall.Chown(bootstrapPath, uid, static.SANDBOX_GROUP_ID); err != nil {
-		os.Remove(bootstrapPath)
-		return "", fmt.Errorf("chown script to uid %d: %w", uid, err)
-	}
-
 	return bootstrapPath, nil
 }

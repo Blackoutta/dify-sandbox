@@ -24,8 +24,9 @@ import (
 var python_lib []byte
 
 const (
-	LIB_PATH = "/var/sandbox/sandbox-python"
-	LIB_NAME = "python.so"
+	LIB_PATH       = "/var/sandbox/sandbox-python"
+	LIB_NAME       = "python.so"
+	BOOTSTRAP_NAME = "prescript.py"
 )
 
 func init() {
@@ -68,10 +69,17 @@ func releaseLibBinary(force_remove_old_lib bool) {
 		}
 		slog.Info("python runner environment initialized")
 	}
+	if err := os.WriteFile(path.Join(LIB_PATH, BOOTSTRAP_NAME), sandbox_fs, 0644); err != nil {
+		slog.Error("failed to write bootstrap", "path", path.Join(LIB_PATH, BOOTSTRAP_NAME))
+		panic(fmt.Sprintf("failed to write %s", path.Join(LIB_PATH, BOOTSTRAP_NAME)))
+	}
 }
 
 func checkLibAvaliable() bool {
 	if _, err := os.Stat(path.Join(LIB_PATH, LIB_NAME)); err != nil {
+		return false
+	}
+	if _, err := os.Stat(path.Join(LIB_PATH, BOOTSTRAP_NAME)); err != nil {
 		return false
 	}
 

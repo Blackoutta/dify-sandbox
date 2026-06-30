@@ -70,6 +70,8 @@ type OutputCaptureRunner struct {
 	after_exit_hook func()
 }
 
+const outputReadBufferSize = 32 * 1024
+
 func NewOutputCaptureRunner() *OutputCaptureRunner {
 	return &OutputCaptureRunner{
 		result: NewOutputCaptureResult(),
@@ -150,7 +152,7 @@ func (s *OutputCaptureRunner) CaptureOutput(ctx context.Context, cmd *exec.Cmd) 
 		defer wg.Done()
 		defer stdoutReader.Close()
 		for {
-			buf := make([]byte, 1024)
+			buf := make([]byte, outputReadBufferSize)
 			n, err := stdoutReader.Read(buf)
 			// exit if EOF
 			if err != nil {
@@ -167,10 +169,10 @@ func (s *OutputCaptureRunner) CaptureOutput(ctx context.Context, cmd *exec.Cmd) 
 
 	// read the error
 	go func() {
-		buf := make([]byte, 1024)
 		defer wg.Done()
 		defer stderrReader.Close()
 		for {
+			buf := make([]byte, outputReadBufferSize)
 			n, err := stderrReader.Read(buf)
 			// exit if EOF
 			if err != nil {

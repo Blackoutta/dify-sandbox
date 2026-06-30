@@ -85,6 +85,12 @@ func TestCaptureOutputReportsTimeoutAsExecutionError(t *testing.T) {
 	}
 }
 
+func TestOutputReadBufferSizeHandlesLargeChunks(t *testing.T) {
+	if outputReadBufferSize < 32*1024 {
+		t.Fatalf("expected output read buffer to be at least 32KiB, got %d", outputReadBufferSize)
+	}
+}
+
 func collectCapturedOutput(result *OutputCaptureResult) capturedOutput {
 	var output capturedOutput
 
